@@ -56,6 +56,12 @@ def create_tables():
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS not_found (
+            tmdb_id INTEGER PRIMARY KEY
+        )
+    """)
+
 
     connection.commit()
     connection.close()
@@ -95,6 +101,12 @@ def save_movie(details, genres, cast):
         """, (details[0], person['id'], person['role'], person['character']))
 
 
+    connection.commit()
+    connection.close()
+
+def save_not_found(tmdb_id):
+    connection = sqlite3.connect("data/movies.db")
+    connection.execute("INSERT OR IGNORE INTO not_found VALUES (?)", (tmdb_id,))
     connection.commit()
     connection.close()
 

@@ -1,93 +1,99 @@
-import os 
-import pandas as pd
-import time
+import os
 import sqlite3
+import time
+
+import requests as rq
+import pandas as pd
 from dotenv import load_dotenv
 
 from src.tmdb_client import TMDBClient
-from src.database import create_tables, save_movie, get_movie_info, get_movie_genres, get_movie_credits
+from src.database import create_tables, save_movie, save_not_found
 
-load_dotenv()
-
-TMDB_TOKEN = os.getenv("TMDB_READ_ACCESS_TOKEN")
-TMDB_KEY = os.getenv("TMDB_API_KEY")
 BASE_URL = "https://api.themoviedb.org/3"
 
-def check_movie(tmdb_id, client):
-    movie = get_movie_info(tmdb_id)
-    if movie is not None:
-        return True
 
+def get_missing_ids():
+    links = pd.read_csv("data/raw/ml-latest-small/links.csv")
+    all_ids = set(links["tmdbId"].dropna().astype(int))
+
+    connection = sqlite3.connect("data/movies.db")
+    rows = connection.execute("""
+        SELECT tmdb_id FROM movies
+        UNION
+        SELECT tmdb_id FROM not_found
+    """).fetchall()
+    connection.close()
+    saved_ids = {row[0] for row in rows}
+
+    return sorted(all_ids - saved_ids)
+
+
+def is_404(tmdb_id, client):
+    try:
+        response = rq.get(
+            f"{client.BASE_URL}/movie/{tmdb_id}",
+            headers=client.headers,
+            timeout=15,
+        )
+    except rq.exceptions.RequestException:
+        return False  # couldn't reach TMDB, so we don't know
+
+    return response.status_code == 404
+
+
+def load_movie(tmdb_id, client):
     result = client.get_movie_details(tmdb_id)
     if result is None:
         return False
     details, genres = result
 
-    credits = client.get_movie_credits(tmdb_id)
-    if credits is None:
+    cast = client.get_movie_credits(tmdb_id)
+    if cast is None:
         return False
-    
-    save_movie(details, genres, credits)
+
+    save_movie(details, genres, cast)
     return True
 
-def loading(client, links):
-    tmdb_ids = links["tmdbId"].dropna().astype(int)
-    failed_ids = []
+
+def load_movies(tmdb_ids, client):
+    saved = 0
+    not_found = 0
+    failed = 0
 
     for i, tmdb_id in enumerate(tmdb_ids, start=1):
         try:
-            check_movie(tmdb_id, client)
-
+            if load_movie(tmdb_id, client):
+                saved += 1
+            elif is_404(tmdb_id, client):
+                save_not_found(tmdb_id)
+                not_found += 1
+            else:
+                failed += 1
         except Exception as e:
             print(f"Unexpected error for {tmdb_id}: {e}")
-            failed_ids.append(tmdb_id)
+            failed += 1
 
         if i % 100 == 0:
             print(f"Processed {i}/{len(tmdb_ids)} movies")
 
         time.sleep(0.25)
 
-    print("Collection finished!")
-    print(f"Failed movies: {len(failed_ids)}")
+    print(f"Saved: {saved}, not found (404): {not_found}, other errors: {failed}")
 
-def load_failed_movies(client, links):
-    connection = sqlite3.connect("data/movies.db")
-    movies = pd.read_sql_query("SELECT tmdb_id FROM movies", connection)
-    connection.close()
-
-
-    missing_movies = links[
-        links["tmdbId"].notna() &
-        ~links["tmdbId"].isin(movies["tmdb_id"])
-    ]
-
-    loading(client, missing_movies)
-    
 
 def main():
+    load_dotenv()
+    token = os.getenv("TMDB_READ_ACCESS_TOKEN")
+    if not token:
+        raise SystemExit("TMDB_READ_ACCESS_TOKEN is missing in .env")
+
     create_tables()
-    client = TMDBClient(TMDB_TOKEN, BASE_URL)
 
-    # links = pd.read_csv('data/raw/ml-latest-small/links.csv')
-    # loading(client, links)
-    # load_failed_movies(client, links)
+    missing_ids = get_missing_ids()
+    print(f"Movies to download: {len(missing_ids)}")
 
-
-
-    #tmdb_id = 862
-    # check_movie(tmdb_id, client)
-
-    # info = get_movie_info(tmdb_id)
-    # movie_genres = get_movie_genres(tmdb_id)
-    # print(info, movie_genres)
-
-    # credits = get_movie_credits(tmdb_id)
-    # for person in credits:
-    #     print(person)
-
-
-
-
+    if missing_ids:
+        load_movies(missing_ids, TMDBClient(token, BASE_URL))
 
 
 if __name__ == "__main__":
